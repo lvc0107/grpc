@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+package fintech;
+
+service PaymentService {
+  rpc SendPayment (SendPaymentRequest) returns (PaymentResponse);
+  rpc GetBalance (GetBalanceRequest) returns (BalanceResponse);
+  rpc GetTransaction (GetTransactionRequest) returns (PaymentResponse);
+
+  rpc SendPayments (stream SendPaymentRequest) returns (BatchPaymentResponse);
+  rpc WatchTransactions (WatchTransactionsRequest) returns (stream PaymentResponse);
+  rpc PaymentChat (stream SendPaymentRequest) returns (stream PaymentResponse);
+}
+
+message SendPaymentRequest {
+  string sender_id = 1;
+  string receiver_id = 2;
+  int64 amount_cents = 3;
+  string note = 4;
+  string idempotency_key = 5;
+}
+
+message GetBalanceRequest {
+  string user_id = 1;
+}
+
+message BalanceResponse {
+  string user_id = 1;
+  int64 balance_cents = 2;
+  string currency = 3;
+}
+
+message GetTransactionRequest {
+  string transaction_id = 1;
+}
+
+message BatchPaymentResponse {
+  int32 processed_count = 1;
+  int32 failed_count = 2;
+  repeated PaymentResponse payments = 3;
+  repeated string errors = 4;
+}
+
+message WatchTransactionsRequest {
+  string user_id = 1;
+  int32 limit = 2;
+}
+
+enum PaymentStatus {
+  PAYMENT_STATUS_UNSPECIFIED = 0;
+  PAYMENT_STATUS_PENDING = 1;
+  PAYMENT_STATUS_COMPLETED = 2;
+  PAYMENT_STATUS_FAILED = 3;
+}
+
+message PaymentResponse {
+  string transaction_id = 1;
+  string sender_id = 2;
+  string receiver_id = 3;
+  int64 amount_cents = 4;
+  string note = 5;
+  PaymentStatus status = 6;
+}
