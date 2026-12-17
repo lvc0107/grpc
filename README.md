@@ -98,6 +98,182 @@ server-streamed responses so the message-by-message flow is easier to observe. E
 client run uses fresh idempotency keys, so running it again creates a new set of demo
 transactions.
 
+## gRPC Load Balancing and Long-Lived Connections
+
+gRPC runs over HTTP/2. A single long-lived connection can carry many RPC calls at
+once, so a TCP (Layer 4) load balancer distributes connections, not individual RPCs.
+If a client or API Gateway keeps one connection to a backend instance, that instance
+may receive most or all of the calls on that connection while other replicas remain
+underused.
+
+Streaming makes this affinity more visible: a stream is tied to the backend selected
+when the RPC starts and remains there until it ends. A load balancer cannot move an
+active stream to another instance.
+
+### How to distribute traffic
+
+- Use a gRPC-aware Layer 7 proxy or gateway that terminates HTTP/2 and routes new RPCs
+  to healthy backend instances. This can distribute unary calls individually; each
+  streaming RPC still stays on its selected backend for its lifetime.
+- Use client-side load balancing with service discovery that returns all backend
+  addresses. A policy such as `round_robin` can distribute new RPCs across instances;
+  long-lived streams remain pinned to the selected instance.
+- Apply health checks and graceful shutdown so an instance being removed stops
+  receiving new RPCs while existing calls are allowed to finish when possible.
+- Bound stream and connection lifetimes when appropriate. For reconnects, implement
+  application-level resume (for example, a last-seen transaction ID or cursor), since
+  gRPC does not migrate an active stream automatically.
+
+In short, balance at the RPC level when routing new calls, and design long-running
+streams to reconnect and resume if their backend becomes unavailable.
+
+
+## 7. gRPC Infrastructure and Load Balancing
+
+### A. NGINX as a Reverse Proxy / Layer 7 Load Balancer (`nginx.conf`)
+NGINX sits in front of the microservice instances, receives HTTP/2 traffic, and
+distributes incoming gRPC calls across available replicas.
+
+```nginx
+events {
+    worker_connections 1024;
+}
+
+http {
+    # Define the payment service replica group
+    upstream payments_backend {
+        # Load-balancing strategy (least_conn or round_robin by default)
+        least_conn;
+
+        server payments-1:50051;
+        server payments-2:50051;
+        server payments-3:50051;
+        server payments-4:50051;
+        server payments-5:50051;
+    }
+
+    server {
+        # Listen for HTTP/2 gRPC traffic
+        listen 50051 http2;
+
+        location / {
+            # Forward gRPC traffic to the backend group
+            grpc_pass grpc://payments_backend;
+
+            # Timeouts for long-running calls
+            grpc_read_timeout 60s;
+            grpc_send_timeout 60s;
+        }
+    }
+}
+```
+
+---
+
+### B. Local Setup with Five Replicas (`docker-compose.yml`)
+Run NGINX as a load balancer and scale the payment microservice to five instances
+with one command: `docker compose up --scale payments-service=5`.
+
+```yaml
+version: '3.8'
+
+services:
+  # Layer 7 load balancer
+  nginx-lb:
+    image: nginx:alpine
+    ports:
+      - "50051:50051"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - payments-service
+
+  # Horizontally scalable gRPC microservice
+  payments-service:
+    build: ./payments
+    command: python server.py
+    deploy:
+      replicas: 5
+    expose:
+      - "50051"
+```
+
+*(Note: With Docker Compose's internal DNS, use `server payments-service:50051;` in the
+NGINX `upstream` instead of fixed names such as `payments-1` through `payments-5`.
+Docker will resolve the service name to the available container IPs.)*
+
+### C. Production Scaling with Kubernetes (`payments-k8s.yaml`)
+In Kubernetes, a **Headless Service** (`clusterIP: None`) can expose the replica
+addresses for gRPC clients to discover and use with client-side load balancing.
+
+```yaml
+# 1. Deployment with five initial replicas
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments-deployment
+spec:
+  replicas: 5
+  selector:
+    matchLabels:
+      app: payments
+  template:
+    metadata:
+      labels:
+        app: payments
+    spec:
+      containers:
+      - name: payments-grpc
+        image: your-user/payments-grpc:latest
+        ports:
+        - containerPort: 50051
+---
+# 2. Headless Service (returns replica IPs through internal DNS)
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments-service
+spec:
+  clusterIP: None  # Required for client-side gRPC load balancing
+  selector:
+    app: payments
+  ports:
+  - port: 50051
+    targetPort: 50051
+---
+# 3. Horizontal Pod Autoscaler (HPA): scale from 5 to 15 replicas based on CPU
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: payments-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: payments-deployment
+  minReplicas: 5
+  maxReplicas: 15
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+```
+
+#### Connecting a Python client to this Kubernetes service
+In the API Gateway or client, use the `dns:///` target so gRPC can resolve the
+Headless Service addresses and apply `round_robin` as the HPA scales the pods:
+
+```python
+options = [('grpc.lb_policy_name', 'round_robin')]
+channel = grpc.insecure_channel(
+    'dns:///payments-service:50051',
+    options=options,
+)
+```
+
 ## Next steps
 
 - Replace the synchronous gRPC server with `grpc.aio` and use `asyncpg` for

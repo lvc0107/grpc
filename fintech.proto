@@ -6,7 +6,6 @@ service PaymentService {
   rpc SendPayment (SendPaymentRequest) returns (PaymentResponse);
   rpc GetBalance (GetBalanceRequest) returns (BalanceResponse);
   rpc GetTransaction (GetTransactionRequest) returns (PaymentResponse);
-
   rpc SendPayments (stream SendPaymentRequest) returns (BatchPaymentResponse);
   rpc WatchTransactions (WatchTransactionsRequest) returns (stream PaymentResponse);
   rpc PaymentChat (stream SendPaymentRequest) returns (stream PaymentResponse);
