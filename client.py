@@ -23,12 +23,12 @@ def stream_requests(mode, requests):
     print(f"[CLIENT][{mode}] Finished sending requests", flush=True)
 
 
-def test_payments():
+def test_payments(channel_factory=grpc.insecure_channel, target="localhost:50051"):
     run_id = uuid.uuid4().hex[:8]
     print("=" * 60)
     print("UNARY REQUEST -> UNARY RESPONSE")
     print("=" * 60)
-    with grpc.insecure_channel("localhost:50051") as channel:
+    with channel_factory(target) as channel:
         stub = fintech_pb2_grpc.PaymentServiceStub(channel)
 
         print("[CLIENT] Sending GetBalance for alex")

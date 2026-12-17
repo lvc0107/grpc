@@ -46,17 +46,65 @@ Install dependencies and generate the gRPC bindings:
 bash build.sh
 ```
 
-Start the server:
+The original insecure server listens on port `50051`:
 
 ```bash
 uv run python server.py
 ```
 
-In another terminal, run the client:
+In another terminal, run the original client:
 
 ```bash
 uv run python client.py
 ```
+
+### Optional TLS version
+
+The TLS server listens on port `50052`, separately from the insecure server.
+For local development, create a self-signed certificate with `localhost` in its
+subject alternative names. The private key and certificate are ignored by Git:
+
+```bash
+mkdir -p certs
+openssl req -x509 -newkey rsa:2048 -nodes \
+  -keyout certs/server.key \
+  -out certs/server.crt \
+  -days 365 \
+  -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+```
+
+In one terminal, start the TLS server:
+
+```bash
+uv run python server_secure.py
+```
+
+In another terminal, run the TLS client, which trusts `certs/server.crt` and
+connects to port `50052`:
+
+```bash
+uv run python client_secure.py
+```
+
+### Managing certificates in production
+
+Do not use the self-signed development certificate or commit certificates/private
+keys to source control, container images, or logs. In production, obtain the
+server certificate from a trusted public CA or your organization's PKI, with
+the service DNS name in its Subject Alternative Name (SAN). Keep the private
+key in a secrets manager or platform secret store, grant access only to the
+service identity, and mount/inject it at runtime as a read-only secret. Protect
+it at rest and in transit, rotate it automatically before expiry, and monitor
+renewal failures and expiration.
+
+Configure clients to trust the issuing CA (or an explicitly managed trust
+bundle), not the server's private key. Keep trust bundles separate from private
+keys and update them through your normal deployment/configuration process.
+Restrict production network access to the TLS listener; use a TLS-capable
+load balancer or ingress only when its TLS termination and any upstream
+encryption are part of the security design. For mutual TLS, configure and
+validate client certificates on the server as well.
 
 The demo users are `alex`, `sam`, and `jordan`.
 
